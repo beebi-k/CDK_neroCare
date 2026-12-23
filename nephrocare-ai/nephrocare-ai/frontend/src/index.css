@@ -1,0 +1,70 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+:root {
+  --chart-1: #8e1523;   /* the one accent per chart */
+  --chart-2: #ce4f2f;
+  --chart-3: #9c9791;   /* secondary series stays neutral */
+  --ease: cubic-bezier(0.22, 1, 0.36, 1);
+}
+.dark {
+  --chart-1: #e29b6a;
+  --chart-3: #85858b;
+}
+
+@layer base {
+  html { scroll-behavior: smooth; }
+  body {
+    @apply bg-slate-50 text-slate-800 antialiased;
+    font-variant-numeric: tabular-nums;
+    font-feature-settings: "ss01", "cv11";
+  }
+  h1, h2, h3 { text-wrap: balance; }
+  p { text-wrap: pretty; }
+  ::selection { background: rgb(var(--c-brand-200) / 0.7); color: rgb(var(--c-slate-900)); }
+  * { scrollbar-width: thin; scrollbar-color: rgb(var(--c-slate-300)) transparent; }
+  select option { background-color: rgb(var(--c-surface)); color: rgb(var(--c-slate-800)); }
+  /* one icon weight everywhere */
+  svg.lucide { stroke-width: 1.5; }
+  :focus-visible { outline: 2px solid rgb(var(--c-primary)); outline-offset: 2px; }
+}
+
+@layer components {
+  .skeleton { position: relative; overflow: hidden; background-color: rgb(var(--c-slate-200) / 0.7); }
+  .skeleton::after {
+    content: ""; position: absolute; inset: 0; transform: translateX(-100%);
+    background-image: linear-gradient(90deg, transparent, rgb(var(--c-surface) / 0.6), transparent);
+    animation: shimmer 1.6s infinite;
+  }
+  .font-figure { font-family: theme("fontFamily.mono"); font-variant-numeric: tabular-nums; letter-spacing: -0.01em; }
+  .eyebrow { font-family: theme("fontFamily.mono"); font-size: 0.6875rem; letter-spacing: 0.04em; color: rgb(var(--c-slate-500)); }
+}
+
+/* a few single-shade colours also used as button backgrounds, so they are not remapped globally */
+.dark .text-red-600 { color: rgb(252 165 165); }
+.dark .text-red-500 { color: rgb(248 113 113); }
+.dark .text-emerald-600 { color: rgb(52 211 153); }
+
+/* Recharts follows the theme: quiet grid, mono ticks */
+.recharts-cartesian-grid line { stroke: rgb(var(--c-slate-200)); }
+.recharts-cartesian-axis-tick-value { fill: rgb(var(--c-slate-500)); font-family: theme("fontFamily.mono"); font-size: 11px; }
+.recharts-cartesian-axis-line, .recharts-cartesian-axis-tick-line { stroke: rgb(var(--c-slate-300)); }
+.recharts-default-tooltip {
+  background-color: rgb(var(--c-surface)) !important;
+  border: 1px solid rgb(var(--c-slate-200)) !important;
+  border-radius: 0.5rem;
+  box-shadow: none;
+}
+.recharts-tooltip-label { color: rgb(var(--c-slate-800)); font-weight: 500; }
+.recharts-legend-item-text { color: rgb(var(--c-slate-600)) !important; }
+.recharts-line-dots circle { fill: rgb(var(--c-surface)); }
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}

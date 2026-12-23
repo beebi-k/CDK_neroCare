@@ -1,0 +1,35 @@
+# Render blueprint (backend + PostgreSQL). Replace placeholders, then "New > Blueprint" on Render.
+services:
+  - type: web
+    name: nephrocare-api
+    runtime: python
+    rootDir: backend
+    buildCommand: pip install -r requirements.txt && python -m app.ml.train
+    startCommand: alembic upgrade head && python -m app.database.init_db --create-admin && uvicorn app.main:app --host 0.0.0.0 --port $PORT
+    healthCheckPath: /api/v1/health
+    envVars:
+      - key: PYTHON_VERSION
+        value: 3.12.7
+      - key: DATABASE_URL
+        fromDatabase: { name: nephrocare-db, property: connectionString }
+      - key: SECRET_KEY
+        generateValue: true
+      - key: ENVIRONMENT
+        value: production
+      - key: COOKIE_SECURE
+        value: "true"
+      - key: FRONTEND_URL
+        value: https://YOUR-APP.vercel.app
+      - key: CORS_ORIGINS
+        value: https://YOUR-APP.vercel.app
+      - key: ADMIN_EMAIL
+        sync: false
+      - key: ADMIN_PASSWORD
+        sync: false
+      - key: GEMINI_API_KEY
+        sync: false
+      - key: GOOGLE_MAPS_API_KEY
+        sync: false
+databases:
+  - name: nephrocare-db
+    plan: free

@@ -1,0 +1,182 @@
+"""Train and benchmark 10 classifiers, tune the best one, evaluate honestly and save the artifact.
+
+Usage (from backend/):
+    python -m app.ml.train                     # synthetic development data (clearly labelled in the artifact)
+    python -m app.ml.train --data ckd.csv      # real data: columns = feature names + 'class'
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import warnings
+from datetime import datetime, timezone
+
+import joblib
+import numpy as np
+import pandas as pd
+from sklearn.ensemble import (
+    AdaBoostClassifier, ExtraTreesClassifier, GradientBoostingClassifier, RandomForestClassifier,
+)
+from sklearn.linear_model import LogisticRegression
+from sklearn.metrics import (
+    accuracy_score, average_precision_score, confusion_matrix, f1_score,
+    precision_score, recall_score, roc_auc_score,
+)
+from sklearn.model_selection import RandomizedSearchCV, StratifiedKFold, cross_validate, train_test_split
+from sklearn.naive_bayes import GaussianNB
+from sklearn.neighbors import KNeighborsClassifier
+from sklearn.svm import SVC
+from sklearn.tree import DecisionTreeClassifier
+
+from app.ml.explainability import global_importance
+from app.ml.model_loader import ARTIFACT_DIR, MODEL_PATH
+from app.ml.preprocessing import (
+    FEATURE_NAMES, TARGET, build_pipeline, generate_synthetic_dataset, load_and_clean_csv,
+)
+
+warnings.filterwarnings("ignore")
+SEED = 42
+
+
+def candidate_models() -> dict:
+    models = {
+        "Logistic Regression": LogisticRegression(max_iter=2000, random_state=SEED),
+        "Decision Tree": DecisionTreeClassifier(random_state=SEED),
+        "Random Forest": RandomForestClassifier(n_estimators=200, random_state=SEED, n_jobs=-1),
+        "K-Nearest Neighbors": KNeighborsClassifier(),
+        "Support Vector Machine": SVC(probability=True, random_state=SEED),
+        "Gaussian Naive Bayes": GaussianNB(),
+        "Gradient Boosting": GradientBoostingClassifier(random_state=SEED),
+        "AdaBoost": AdaBoostClassifier(random_state=SEED),
+        "Extra Trees": ExtraTreesClassifier(n_estimators=200, random_state=SEED, n_jobs=-1),
+    }
+    try:
+        from xgboost import XGBClassifier
+
+        models["XGBoost"] = XGBClassifier(
+            n_estimators=200, eval_metric="logloss", random_state=SEED, n_jobs=-1, verbosity=0
+        )
+    except ImportError:
+        print("xgboost not installed - skipping XGBoost")
+    return models
+
+
+PARAM_GRIDS = {
+    "Logistic Regression": {"clf__C": [0.1, 0.5, 1, 5, 10]},
+    "Decision Tree": {"clf__max_depth": [3, 4, 5, 8], "clf__min_samples_leaf": [1, 5, 10]},
+    "Random Forest": {"clf__n_estimators": [200, 400], "clf__max_depth": [None, 6, 10], "clf__min_samples_leaf": [1, 3]},
+    "K-Nearest Neighbors": {"clf__n_neighbors": [3, 5, 9, 15], "clf__weights": ["uniform", "distance"]},
+    "Support Vector Machine": {"clf__C": [0.5, 1, 5, 10], "clf__gamma": ["scale", 0.05, 0.01]},
+    "Gaussian Naive Bayes": {"clf__var_smoothing": [1e-9, 1e-8, 1e-7]},
+    "Gradient Boosting": {"clf__n_estimators": [100, 200], "clf__learning_rate": [0.05, 0.1], "clf__max_depth": [2, 3]},
+    "AdaBoost": {"clf__n_estimators": [50, 100, 200], "clf__learning_rate": [0.1, 0.5, 1.0]},
+    "Extra Trees": {"clf__n_estimators": [200, 400], "clf__max_depth": [None, 8], "clf__min_samples_leaf": [1, 3]},
+    "XGBoost": {"clf__max_depth": [2, 3, 5], "clf__learning_rate": [0.05, 0.1], "clf__n_estimators": [100, 200]},
+}
+
+
+def evaluate(pipeline, X_test, y_test) -> dict:
+    proba = pipeline.predict_proba(X_test)[:, 1]
+    pred = (proba >= 0.5).astype(int)
+    tn, fp, fn, tp = confusion_matrix(y_test, pred, labels=[0, 1]).ravel()
+    return {
+        "accuracy": float(accuracy_score(y_test, pred)),
+        "precision": float(precision_score(y_test, pred, zero_division=0)),
+        "recall": float(recall_score(y_test, pred, zero_division=0)),
+        "f1": float(f1_score(y_test, pred, zero_division=0)),
+        "specificity": float(tn / (tn + fp)) if (tn + fp) else 0.0,
+        "roc_auc": float(roc_auc_score(y_test, proba)),
+        "pr_auc": float(average_precision_score(y_test, proba)),
+        "confusion_matrix": {"tn": int(tn), "fp": int(fp), "fn": int(fn), "tp": int(tp)},
+        "test_size": int(len(y_test)),
+    }
+
+
+def main() -> None:
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--data", help="CSV with the model's feature columns + 'class'")
+    ap.add_argument("--n-iter", type=int, default=8, help="random-search iterations for tuning")
+    args = ap.parse_args()
+
+    # 1-6. dataset collection, inspection, cleaning
+    if args.data:
+        df = load_and_clean_csv(args.data)
+        data_source = f"file:{args.data}"
+        data_note = "Trained on the supplied dataset."
+    else:
+        df = generate_synthetic_dataset()
+        data_source = "synthetic"
+        data_note = (
+            "DEVELOPMENT ONLY: trained on synthetic data generated by app/ml/preprocessing.py. "
+            "Reported metrics do NOT reflect real clinical performance. Retrain on a real, "
+            "ethically-sourced dataset (e.g. UCI CKD) with --data before any real-world evaluation."
+        )
+    before = len(df)
+    df = df.drop_duplicates().reset_index(drop=True)
+    print(f"Rows: {before} -> {len(df)} after duplicate removal | class balance: {df[TARGET].value_counts().to_dict()}")
+    print("Missing values per column:\n", df[FEATURE_NAMES].isna().sum().to_string())
+
+    X, y = df[FEATURE_NAMES], df[TARGET].astype(int)
+    # 9. stratified split - the test set is untouched until the final evaluation
+    X_train, X_test, y_train, y_test = train_test_split(X, y, test_size=0.2, stratify=y, random_state=SEED)
+
+    # 10-11. cross-validated comparison of all algorithms (pipelines => imputer/scaler fit per fold)
+    cv = StratifiedKFold(n_splits=5, shuffle=True, random_state=SEED)
+    comparison = []
+    for name, clf in candidate_models().items():
+        res = cross_validate(
+            build_pipeline(clf), X_train, y_train, cv=cv,
+            scoring={"roc_auc": "roc_auc", "f1": "f1", "accuracy": "accuracy", "recall": "recall"},
+        )
+        row = {"model": name, **{k: float(np.mean(res[f"test_{k}"])) for k in ("roc_auc", "f1", "accuracy", "recall")}}
+        comparison.append(row)
+        print(f"{name:24s} CV roc_auc={row['roc_auc']:.4f} f1={row['f1']:.4f} acc={row['accuracy']:.4f}")
+    comparison.sort(key=lambda r: (r["roc_auc"], r["f1"]), reverse=True)
+
+    # select by CV score only (never by test score), then 12. tune
+    best_name = comparison[0]["model"]
+    print(f"\nBest by cross-validation: {best_name} - tuning...")
+    models = candidate_models()
+    search = RandomizedSearchCV(
+        build_pipeline(models[best_name]), PARAM_GRIDS[best_name], n_iter=args.n_iter, scoring="roc_auc",
+        cv=cv, random_state=SEED, n_jobs=-1, refit=True,
+    )
+    search.fit(X_train, y_train)
+    final = search.best_estimator_
+    print("Best params:", search.best_params_, "| tuned CV roc_auc:", round(search.best_score_, 4))
+
+    # 14. final evaluation on held-out test data; also report every model's test metrics for the report
+    metrics = evaluate(final, X_test, y_test)
+    metrics["best_params"] = {k: (v if isinstance(v, (int, float, str, type(None))) else str(v)) for k, v in search.best_params_.items()}
+    metrics["tuned_cv_roc_auc"] = float(search.best_score_)
+    print(json.dumps({k: v for k, v in metrics.items() if k != "best_params"}, indent=2))
+
+    # 15. SHAP global importance on a test sample
+    background = X_train.sample(min(100, len(X_train)), random_state=SEED).reset_index(drop=True)
+    metrics["global_importance"] = global_importance(final, background, X_test.head(60).reset_index(drop=True))
+
+    # 16. persist
+    ARTIFACT_DIR.mkdir(parents=True, exist_ok=True)
+    version = "v" + datetime.now(timezone.utc).strftime("%Y%m%d")
+    bundle = {
+        "pipeline": final,
+        "feature_names": FEATURE_NAMES,
+        "model_name": best_name,
+        "model_version": f"{version}-{'synthetic' if data_source == 'synthetic' else 'data'}",
+        "trained_at": datetime.now(timezone.utc).isoformat(),
+        "data_source": data_source,
+        "data_note": data_note,
+        "metrics": metrics,
+        "comparison": comparison,
+        "background": background,
+    }
+    joblib.dump(bundle, MODEL_PATH)
+    pd.DataFrame(comparison).to_csv(ARTIFACT_DIR / "model_comparison.csv", index=False)
+    (ARTIFACT_DIR / "metrics.json").write_text(
+        json.dumps({"model": best_name, "data_source": data_source, "note": data_note, "metrics": metrics}, indent=2)
+    )
+    print(f"\nSaved {MODEL_PATH}")
+
+
+if __name__ == "__main__":
+    main()

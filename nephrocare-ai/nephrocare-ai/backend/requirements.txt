@@ -1,0 +1,29 @@
+# Web framework
+fastapi>=0.115
+uvicorn[standard]>=0.34
+python-multipart>=0.0.20
+pydantic[email]>=2.10
+pydantic-settings>=2.7
+
+# Database
+SQLAlchemy>=2.0.36
+alembic>=1.14
+psycopg2-binary>=2.9.10
+
+# Auth / security
+PyJWT>=2.10
+argon2-cffi>=23.1
+
+# HTTP client (Gemini / OpenAI / Google Maps integrations)
+httpx>=0.28
+
+# Machine learning
+pandas>=2.2
+numpy>=2.0
+scikit-learn>=1.6
+xgboost>=2.1
+shap>=0.46
+joblib>=1.4
+
+# Testing
+pytest>=8.3

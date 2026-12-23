@@ -1,0 +1,13 @@
+.env
+node_modules/
+venv/
+dist/
+__pycache__/
+.pytest_cache/
+e2e_screenshots/
+backend/app/tests/_uploads/
+backend/app/ml/artifacts/
+backend/uploads/reports/*
+backend/uploads/documents/*
+!backend/uploads/reports/.gitkeep
+!backend/uploads/documents/.gitkeep
